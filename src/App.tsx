@@ -1,82 +1,358 @@
-import{useState}from'react'
-  interface Repo{id:number;name:string;description:string|null;language:string|null;stargazers_count:number;forks_count:number;html_url:string;updated_at:string}
-  interface Profile{login:string;name:string|null;bio:string|null;avatar_url:string;followers:number;following:number;public_repos:number;location:string|null;blog:string|null;html_url:string}
-  const COLORS:Record<string,string>={TypeScript:'#3178c6',JavaScript:'#f1e05a',Python:'#3572A5',Rust:'#dea584',Go:'#00ADD8',HTML:'#e34c26',CSS:'#563d7c',React:'#61dafb',default:'#64748b'}
-  export default function App(){
-    const[user,setUser]=useState('9bzero')
-    const[profile,setProfile]=useState<Profile|null>(null)
-    const[repos,setRepos]=useState<Repo[]>([])
-    const[loading,setLoading]=useState(false)
-    const[err,setErr]=useState('')
-    const search=async()=>{
-      if(!user.trim())return
-      setLoading(true);setErr('');setProfile(null);setRepos([])
-      try{
-        const[p,r]=await Promise.all([
-          fetch(`https://api.github.com/users/${user.trim()}`).then(r=>r.json()),
-          fetch(`https://api.github.com/users/${user.trim()}/repos?sort=updated&per_page=12`).then(r=>r.json())
-        ])
-        if(p.message)throw new Error(p.message)
-        setProfile(p);setRepos(Array.isArray(r)?r:[])
-      }catch(e:any){setErr(e.message)}finally{setLoading(false)}
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  GitHubError,
+  MAX_REPO_PAGES,
+  NO_LANGUAGE,
+  REPOS_PER_PAGE,
+  fetchProfile,
+  filterByLanguage,
+  isValidUsername,
+  languageLabel,
+  languageStats,
+  sortRepos,
+  type Profile,
+  type RateLimit,
+  type Repo,
+  type SortKey,
+} from './lib/github'
+
+const TOKEN_STORAGE_KEY = 'github-profile-viewer:token'
+
+const LANGUAGE_COLORS: Record<string, string> = {
+  TypeScript: '#3178c6',
+  JavaScript: '#f1e05a',
+  Python: '#3572a5',
+  Rust: '#dea584',
+  Go: '#00add8',
+  HTML: '#e34c26',
+  CSS: '#563d7c',
+  Java: '#b07219',
+  'C++': '#f34b7d',
+  C: '#a8b9cc',
+  Ruby: '#701516',
+  PHP: '#4f5d95',
+  Swift: '#f05138',
+  Kotlin: '#a97bff',
+  Shell: '#89e051',
+  Vue: '#41b883',
+  Dart: '#00b4ab',
+}
+
+function languageColor(language: string | null): string {
+  return (language && LANGUAGE_COLORS[language]) || '#64748b'
+}
+
+function loadToken(): string {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function formatCount(value: number): string {
+  return value.toLocaleString()
+}
+
+function formatDate(iso: string | null): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  return Number.isNaN(date.getTime())
+    ? null
+    : date.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
+}
+
+export default function App() {
+  const [username, setUsername] = useState('9bzero')
+  const [profile, setProfile] = useState<Profile | null>(null)
+  const [repos, setRepos] = useState<Repo[]>([])
+  const [truncated, setTruncated] = useState(false)
+  const [rateLimit, setRateLimit] = useState<RateLimit | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [sortKey, setSortKey] = useState<SortKey>('stars')
+  const [language, setLanguage] = useState<string | null>(null)
+  const [showSettings, setShowSettings] = useState(false)
+  const [token, setToken] = useState<string>(loadToken)
+  const [tokenDraft, setTokenDraft] = useState('')
+  const [tokenSaved, setTokenSaved] = useState(false)
+
+  // Cancels the previous search so a slow response can never overwrite a newer one.
+  const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => abortRef.current?.abort(), [])
+
+  const stats = useMemo(() => languageStats(repos), [repos])
+  const visibleRepos = useMemo(
+    () => sortRepos(filterByLanguage(repos, language), sortKey),
+    [repos, language, sortKey],
+  )
+
+  async function search(event?: FormEvent) {
+    event?.preventDefault()
+    const name = username.trim()
+    if (!name) {
+      setError('Enter a GitHub username first.')
+      return
     }
-    const langs=repos.reduce((acc:Record<string,number>,r)=>{if(r.language)acc[r.language]=(acc[r.language]||0)+1;return acc},{})
-    return(
-      <div style={{minHeight:'100vh',background:'#0f172a',fontFamily:'Inter,system-ui,sans-serif',color:'#e2e8f0',padding:'2rem'}}>
-        <div style={{maxWidth:900,margin:'0 auto'}}>
-          <h1 style={{fontWeight:800,fontSize:'1.75rem',marginBottom:'1.5rem',color:'#f8fafc',textAlign:'center'}}>🔍 GitHub Profile Viewer</h1>
-          <div style={{display:'flex',gap:'0.75rem',marginBottom:'2rem',maxWidth:480,margin:'0 auto 2rem'}}>
-            <input value={user} onChange={e=>setUser(e.target.value)} onKeyDown={e=>e.key==='Enter'&&search()} placeholder="GitHub username..." style={{flex:1,background:'#111827',border:'1px solid #334155',borderRadius:8,padding:'0.7rem 1rem',color:'#e2e8f0',outline:'none',fontSize:'0.95rem'}}/>
-            <button onClick={search} disabled={loading} style={{padding:'0.7rem 1.5rem',background:'#0ea5e9',color:'#fff',border:'none',borderRadius:8,cursor:'pointer',fontWeight:700,fontSize:'0.9rem'}}>
-              {loading?'…':'Search'}
-            </button>
-          </div>
-          {err&&<div style={{background:'#450a0a',border:'1px solid #7f1d1d',borderRadius:8,padding:'1rem',color:'#fca5a5',textAlign:'center',marginBottom:'1.5rem'}}>❌ {err}</div>}
-          {profile&&(
-            <>
-              <div style={{background:'#111827',border:'1px solid #1e293b',borderRadius:16,padding:'2rem',marginBottom:'1.5rem',display:'flex',gap:'1.5rem',alignItems:'flex-start',flexWrap:'wrap'}}>
-                <img src={profile.avatar_url} alt="avatar" style={{width:80,height:80,borderRadius:'50%',border:'3px solid #38bdf8'}}/>
-                <div style={{flex:1}}>
-                  <h2 style={{fontWeight:700,color:'#f1f5f9',marginBottom:'0.25rem'}}>{profile.name||profile.login}</h2>
-                  <div style={{color:'#38bdf8',fontSize:'0.9rem',marginBottom:'0.5rem'}}>@{profile.login}</div>
-                  {profile.bio&&<p style={{color:'#94a3b8',fontSize:'0.9rem',marginBottom:'0.75rem'}}>{profile.bio}</p>}
-                  <div style={{display:'flex',gap:'1rem',flexWrap:'wrap'}}>
-                    {[{label:'Repos',val:profile.public_repos},{label:'Followers',val:profile.followers},{label:'Following',val:profile.following}].map(({label,val})=>(
-                      <div key={label} style={{textAlign:'center'}}>
-                        <div style={{fontWeight:700,color:'#38bdf8'}}>{val}</div>
-                        <div style={{color:'#94a3b8',fontSize:'0.75rem'}}>{label}</div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                <div style={{display:'flex',gap:'0.5rem',flexWrap:'wrap'}}>
-                  {Object.entries(langs).sort(([,a],[,b])=>b-a).slice(0,5).map(([lang,count])=>(
-                    <span key={lang} style={{padding:'0.25rem 0.7rem',background:'#0f172a',border:`1px solid ${COLORS[lang]||COLORS.default}`,borderRadius:12,fontSize:'0.75rem',color:COLORS[lang]||COLORS.default}}>{lang} ({count})</span>
+    if (!isValidUsername(name)) {
+      setError(`"${name}" is not a valid GitHub username (letters, numbers and single hyphens, up to 39 characters).`)
+      return
+    }
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setLoading(true)
+    setError('')
+    try {
+      const result = await fetchProfile(name, { token: token || null, signal: controller.signal })
+      if (controller.signal.aborted) return
+      setProfile(result.profile)
+      setRepos(result.repos)
+      setTruncated(result.truncated)
+      setRateLimit(result.rateLimit)
+      setLanguage(null)
+    } catch (caught) {
+      if (controller.signal.aborted) return
+      if (caught instanceof Error && caught.name === 'AbortError') return
+      setError(caught instanceof GitHubError ? caught.message : 'Something went wrong. Please try again.')
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  }
+
+  function saveToken() {
+    const value = tokenDraft.trim()
+    try {
+      if (value) localStorage.setItem(TOKEN_STORAGE_KEY, value)
+      else localStorage.removeItem(TOKEN_STORAGE_KEY)
+    } catch {
+      // Storage unavailable (private mode etc.) — keep it for this session only.
+    }
+    setToken(value)
+    setTokenDraft('')
+    setTokenSaved(true)
+  }
+
+  function clearToken() {
+    try {
+      localStorage.removeItem(TOKEN_STORAGE_KEY)
+    } catch {
+      // Nothing to clear if storage is unavailable.
+    }
+    setToken('')
+    setTokenDraft('')
+    setTokenSaved(false)
+  }
+
+  const joined = profile ? formatDate(profile.createdAt) : null
+
+  return (
+    <div className="page">
+      <div className="container">
+        <header className="header">
+          <h1>GitHub Profile Viewer</h1>
+          <p>Search any GitHub user and browse their profile and repositories.</p>
+        </header>
+
+        <form className="search" onSubmit={search}>
+          <label className="visually-hidden" htmlFor="username">GitHub username</label>
+          <input
+            id="username"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            placeholder="GitHub username…"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <button type="submit" className="primary">{loading ? 'Searching…' : 'Search'}</button>
+          <button
+            type="button"
+            className="ghost"
+            aria-expanded={showSettings}
+            onClick={() => setShowSettings((open) => !open)}
+          >
+            Settings{token ? ' •' : ''}
+          </button>
+        </form>
+
+        {showSettings && (
+          <section className="settings" aria-label="Settings">
+            <h2>Personal access token (optional)</h2>
+            <p>
+              Without a token GitHub allows 60 API requests/hour from your IP; with one it is
+              5,000/hour. The token is stored only in this browser&apos;s local storage and is
+              sent only to <code>api.github.com</code> — never to any other server, and it is
+              not logged anywhere. A fine-grained token with no repository permissions is
+              enough for public data. Clear it here at any time.
+            </p>
+            <div className="token-row">
+              <label className="visually-hidden" htmlFor="token">Personal access token</label>
+              <input
+                id="token"
+                type="password"
+                value={tokenDraft}
+                onChange={(e) => { setTokenDraft(e.target.value); setTokenSaved(false) }}
+                placeholder={token ? 'Token saved — paste a new one to replace it' : 'github_pat_… or ghp_…'}
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <button type="button" className="primary" onClick={saveToken}>Save token</button>
+              {token && (
+                <button type="button" className="ghost" onClick={clearToken}>Clear token</button>
+              )}
+            </div>
+            {tokenSaved && <p className="saved" role="status">Saved. It will be used on the next search.</p>}
+            {token && !tokenSaved && <p className="saved" role="status">A token is currently saved in this browser.</p>}
+          </section>
+        )}
+
+        {rateLimit?.remaining !== null && rateLimit?.remaining !== undefined && (
+          <p className="rate-limit" role="status">
+            API requests remaining this hour: {formatCount(rateLimit.remaining)}
+            {rateLimit.limit !== null ? ` of ${formatCount(rateLimit.limit)}` : ''}
+          </p>
+        )}
+
+        {error && <div className="error" role="alert">{error}</div>}
+
+        {loading && !profile && <p className="status" role="status">Loading profile…</p>}
+
+        {profile && (
+          <>
+            <section className="profile" aria-label={`Profile of ${profile.login}`}>
+              <img src={profile.avatarUrl} alt={`Avatar of ${profile.login}`} width={88} height={88} />
+              <div className="profile-main">
+                <h2>{profile.name ?? profile.login}</h2>
+                <a className="login" href={profile.htmlUrl} target="_blank" rel="noopener noreferrer">
+                  @{profile.login}
+                </a>
+                {profile.bio && <p className="bio">{profile.bio}</p>}
+                <ul className="meta">
+                  {profile.location && <li>📍 {profile.location}</li>}
+                  {profile.company && <li>🏢 {profile.company}</li>}
+                  {profile.blog && (
+                    <li>
+                      🔗{' '}
+                      <a href={profile.blog} target="_blank" rel="noopener noreferrer">
+                        {profile.blog.replace(/^https?:\/\//, '').replace(/\/$/, '')}
+                      </a>
+                    </li>
+                  )}
+                  {joined && <li>Joined {joined}</li>}
+                </ul>
+                <div className="stats">
+                  {[
+                    { label: 'Public repos', value: profile.publicRepos },
+                    { label: 'Followers', value: profile.followers },
+                    { label: 'Following', value: profile.following },
+                  ].map(({ label, value }) => (
+                    <div key={label} className="stat">
+                      <span className="stat-value">{formatCount(value)}</span>
+                      <span className="stat-label">{label}</span>
+                    </div>
                   ))}
                 </div>
               </div>
-              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(260px,1fr))',gap:'1rem'}}>
-                {repos.map(r=>(
-                  <a key={r.id} href={r.html_url} target="_blank" style={{background:'#111827',border:'1px solid #1e293b',borderRadius:10,padding:'1rem',textDecoration:'none',color:'inherit',display:'block'}}>
-                    <div style={{fontWeight:600,color:'#38bdf8',marginBottom:'0.4rem',fontSize:'0.9rem'}}>{r.name}</div>
-                    <p style={{color:'#94a3b8',fontSize:'0.8rem',marginBottom:'0.75rem',lineHeight:1.5,height:'2.4em',overflow:'hidden'}}>{r.description||'No description'}</p>
-                    <div style={{display:'flex',gap:'1rem',fontSize:'0.75rem',color:'#64748b'}}>
-                      {r.language&&<span style={{color:COLORS[r.language]||COLORS.default}}>● {r.language}</span>}
-                      <span>★ {r.stargazers_count}</span>
-                      <span>⑂ {r.forks_count}</span>
-                    </div>
+            </section>
+
+            {stats.length > 0 && (
+              <div className="languages" aria-label="Languages">
+                {stats.slice(0, 8).map(({ language: lang, count }) => (
+                  <button
+                    key={lang}
+                    type="button"
+                    className={language === lang ? 'chip active' : 'chip'}
+                    style={{ borderColor: languageColor(lang === NO_LANGUAGE ? null : lang) }}
+                    aria-pressed={language === lang}
+                    onClick={() => setLanguage(language === lang ? null : lang)}
+                  >
+                    <span className="dot" style={{ background: languageColor(lang === NO_LANGUAGE ? null : lang) }} />
+                    {languageLabel(lang)} ({count})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="controls">
+              <label>
+                Sort by{' '}
+                <select value={sortKey} onChange={(e) => setSortKey(e.target.value as SortKey)}>
+                  <option value="stars">Most stars</option>
+                  <option value="forks">Most forks</option>
+                  <option value="updated">Recently updated</option>
+                </select>
+              </label>
+              <label>
+                Language{' '}
+                <select
+                  value={language ?? ''}
+                  onChange={(e) => setLanguage(e.target.value === '' ? null : e.target.value)}
+                >
+                  <option value="">All languages</option>
+                  {stats.map(({ language: lang, count }) => (
+                    <option key={lang} value={lang}>
+                      {languageLabel(lang)} ({count})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <span className="showing" role="status">
+                Showing {visibleRepos.length} of {repos.length} fetched repositories
+                {truncated
+                  ? ` — this account has ${formatCount(profile.publicRepos)} public repos; only the ${MAX_REPO_PAGES * REPOS_PER_PAGE} most recently updated were fetched.`
+                  : '.'}
+              </span>
+            </div>
+
+            {repos.length === 0 ? (
+              <p className="status">This user has no public repositories.</p>
+            ) : visibleRepos.length === 0 ? (
+              <p className="status">
+                No repositories match this language filter.{' '}
+                <button type="button" className="link" onClick={() => setLanguage(null)}>
+                  Clear the filter
+                </button>
+              </p>
+            ) : (
+              <div className="repos">
+                {visibleRepos.map((repo) => (
+                  <a
+                    key={repo.id}
+                    className="repo"
+                    href={repo.htmlUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <span className="repo-name">
+                      {repo.name}
+                      {repo.fork && <span className="badge">fork</span>}
+                      {repo.archived && <span className="badge">archived</span>}
+                    </span>
+                    <span className="repo-desc">{repo.description ?? 'No description'}</span>
+                    <span className="repo-meta">
+                      {repo.language && (
+                        <span>
+                          <span className="dot" style={{ background: languageColor(repo.language) }} />
+                          {repo.language}
+                        </span>
+                      )}
+                      <span>★ {formatCount(repo.stars)}</span>
+                      <span>⑂ {formatCount(repo.forks)}</span>
+                      {formatDate(repo.updatedAt) && <span>Updated {formatDate(repo.updatedAt)}</span>}
+                    </span>
                   </a>
                 ))}
               </div>
-            </>
-          )}
-          {!profile&&!loading&&!err&&(
-            <div style={{textAlign:'center',color:'#475569',padding:'4rem 0'}}>
-              <div style={{fontSize:'3rem',marginBottom:'1rem'}}>🔍</div>
-              <p>Enter a GitHub username to explore their profile</p>
-            </div>
-          )}
-        </div>
+            )}
+          </>
+        )}
+
+        {!profile && !loading && !error && (
+          <div className="empty">
+            <p>Enter a GitHub username to explore their profile and repositories.</p>
+          </div>
+        )}
       </div>
-    )
-  }
+    </div>
+  )
+}
