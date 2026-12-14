@@ -15,8 +15,15 @@ import {
   type Repo,
   type SortKey,
 } from './lib/github'
+import {
+  addRecentSearch,
+  parseRecentSearches,
+  parseUserParam,
+  withUserParam,
+} from './lib/share'
 
 const TOKEN_STORAGE_KEY = 'github-profile-viewer:token'
+const RECENT_STORAGE_KEY = 'github-profile-viewer:recent-searches'
 
 const LANGUAGE_COLORS: Record<string, string> = {
   TypeScript: '#3178c6',
@@ -50,6 +57,25 @@ function loadToken(): string {
   }
 }
 
+function loadRecentSearches(): string[] {
+  try {
+    return parseRecentSearches(localStorage.getItem(RECENT_STORAGE_KEY))
+  } catch {
+    return []
+  }
+}
+
+function invalidUsernameMessage(name: string): string {
+  return `"${name}" is not a valid GitHub username (letters, numbers and single hyphens, up to 39 characters).`
+}
+
+/** Reflect the searched user in the address bar so the link can be shared. */
+function syncUserParam(name: string, mode: 'push' | 'replace') {
+  const url = `${window.location.pathname}${withUserParam(window.location.search, name)}${window.location.hash}`
+  if (mode === 'push') window.history.pushState(null, '', url)
+  else window.history.replaceState(null, '', url)
+}
+
 function formatCount(value: number): string {
   return value.toLocaleString()
 }
@@ -63,13 +89,19 @@ function formatDate(iso: string | null): string | null {
 }
 
 export default function App() {
-  const [username, setUsername] = useState('9bzero')
+  // A shared link (?user=…) pre-fills the box and is searched on load; an
+  // invalid value is reported immediately, without spending an API request.
+  const [initialUser] = useState(() => parseUserParam(window.location.search))
+  const [username, setUsername] = useState(initialUser ?? '9bzero')
   const [profile, setProfile] = useState<Profile | null>(null)
   const [repos, setRepos] = useState<Repo[]>([])
   const [truncated, setTruncated] = useState(false)
   const [rateLimit, setRateLimit] = useState<RateLimit | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState(() =>
+    initialUser && !isValidUsername(initialUser) ? invalidUsernameMessage(initialUser) : '',
+  )
+  const [recentSearches, setRecentSearches] = useState<string[]>(loadRecentSearches)
   const [sortKey, setSortKey] = useState<SortKey>('stars')
   const [language, setLanguage] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
@@ -87,16 +119,19 @@ export default function App() {
     [repos, language, sortKey],
   )
 
-  async function search(event?: FormEvent) {
-    event?.preventDefault()
-    const name = username.trim()
+  async function searchFor(rawName: string, urlMode: 'push' | 'replace' | 'none') {
+    const name = rawName.trim()
     if (!name) {
       setError('Enter a GitHub username first.')
       return
     }
     if (!isValidUsername(name)) {
-      setError(`"${name}" is not a valid GitHub username (letters, numbers and single hyphens, up to 39 characters).`)
+      // No API request for a name GitHub could never accept.
+      setError(invalidUsernameMessage(name))
       return
+    }
+    if (urlMode !== 'none' && parseUserParam(window.location.search) !== name) {
+      syncUserParam(name, urlMode)
     }
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -111,6 +146,16 @@ export default function App() {
       setTruncated(result.truncated)
       setRateLimit(result.rateLimit)
       setLanguage(null)
+      // Remember successful searches (canonical login casing) as shortcuts.
+      setRecentSearches((previous) => {
+        const next = addRecentSearch(previous, result.profile.login)
+        try {
+          localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next))
+        } catch {
+          // Storage unavailable — shortcuts just won't persist.
+        }
+        return next
+      })
     } catch (caught) {
       if (controller.signal.aborted) return
       if (caught instanceof Error && caught.name === 'AbortError') return
@@ -119,6 +164,52 @@ export default function App() {
       if (!controller.signal.aborted) setLoading(false)
     }
   }
+
+  function search(event: FormEvent) {
+    event.preventDefault()
+    void searchFor(username, 'push')
+  }
+
+  function searchRecent(name: string) {
+    setUsername(name)
+    void searchFor(name, 'push')
+  }
+
+  function clearRecentSearches() {
+    try {
+      localStorage.removeItem(RECENT_STORAGE_KEY)
+    } catch {
+      // Nothing to clear if storage is unavailable.
+    }
+    setRecentSearches([])
+  }
+
+  // Load a shared ?user= link automatically, exactly once (StrictMode-safe).
+  const initialSearchDone = useRef(false)
+  useEffect(() => {
+    if (initialSearchDone.current) return
+    initialSearchDone.current = true
+    if (initialUser && isValidUsername(initialUser)) {
+      void searchFor(initialUser, 'none')
+    }
+    // searchFor/initialUser are from the first render by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Back/forward: follow the user named in the URL.
+  useEffect(() => {
+    function onPopState() {
+      const name = parseUserParam(window.location.search)
+      if (!name) return
+      setUsername(name)
+      if (isValidUsername(name)) void searchFor(name, 'none')
+      else setError(invalidUsernameMessage(name))
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+    // Re-register when the token changes so searches use the current one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token])
 
   function saveToken() {
     const value = tokenDraft.trim()
@@ -174,6 +265,25 @@ export default function App() {
             Settings{token ? ' •' : ''}
           </button>
         </form>
+
+        {recentSearches.length > 0 && (
+          <div className="recent" aria-label="Recent searches">
+            <span className="recent-label">Recent:</span>
+            {recentSearches.map((name) => (
+              <button
+                key={name.toLowerCase()}
+                type="button"
+                className="chip"
+                onClick={() => searchRecent(name)}
+              >
+                @{name}
+              </button>
+            ))}
+            <button type="button" className="link" onClick={clearRecentSearches}>
+              Clear
+            </button>
+          </div>
+        )}
 
         {showSettings && (
           <section className="settings" aria-label="Settings">

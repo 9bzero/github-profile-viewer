@@ -19,6 +19,11 @@ just the public GitHub REST API from your browser.
 - Clear error messages: user not found, invalid username, bad token, and
   rate limiting with the time the limit resets
 - Remaining API requests for the hour are shown after each search
+- Shareable links: searching puts the username in the URL as `?user=…`, and
+  opening such a link loads that profile automatically (an invalid name in
+  the link is reported without spending an API request)
+- Your last 5 successful searches are kept in `localStorage` as shortcuts
+  under the search box, with a Clear button to forget them
 
 ## Rate limits and the optional token
 
@@ -41,7 +46,8 @@ npm run dev
 ## Test and build
 
 ```bash
-npm test        # vitest — sorting, filtering, language stats, API mapping, errors
+npm test        # vitest — sorting, filtering, language stats, API mapping, errors,
+                #          shareable-link and recent-search logic
 npm run build   # type-check + production build into dist/
 ```
 
@@ -54,4 +60,5 @@ GitHub Pages.
 validating raw API payloads, sorting/filtering/language statistics, rate-limit
 parsing and error classification, and the paginating fetch client (with
 `AbortSignal` support so a new search cancels the previous one).
-`src/App.tsx` is the UI on top of it. Built with React, TypeScript and Vite.
+`src/lib/share.ts` holds the shareable-link (`?user=`) and recent-searches
+logic, also pure and tested. `src/App.tsx` is the UI on top of them. Built with React, TypeScript and Vite.
